@@ -33,6 +33,63 @@ test("does not classify unrelated errors as Gemini provider errors", () => {
   assert.equal(toGeminiHttpError(new Error("database failure")), null);
 });
 
+test("maps Gemini 504 DEADLINE_EXCEEDED to retryable 503", () => {
+  const result = toGeminiHttpError(
+    new GeminiServiceError("provider_request_failed", { httpStatus: 504 })
+  );
+  assert.equal(result.status, 503);
+  assert.match(result.message, /temporarily unavailable/);
+});
+
+test("maps Gemini 500 internal error to retryable 503", () => {
+  const result = toGeminiHttpError(
+    new GeminiServiceError("provider_request_failed", { httpStatus: 500 })
+  );
+  assert.equal(result.status, 503);
+});
+
+test("maps Gemini 502 bad gateway to retryable 503", () => {
+  const result = toGeminiHttpError(
+    new GeminiServiceError("provider_request_failed", { httpStatus: 502 })
+  );
+  assert.equal(result.status, 503);
+});
+
+test("maps Gemini rate limit 429 to retryable 503", () => {
+  const result = toGeminiHttpError(
+    new GeminiServiceError("provider_request_failed", { httpStatus: 429 })
+  );
+  assert.equal(result.status, 503);
+});
+
+test("does not retry permanent credential errors 401/403 — returns 502", () => {
+  assert.equal(
+    toGeminiHttpError(new GeminiServiceError("provider_request_failed", { httpStatus: 401 })).status,
+    502
+  );
+  assert.equal(
+    toGeminiHttpError(new GeminiServiceError("provider_request_failed", { httpStatus: 403 })).status,
+    502
+  );
+});
+
+test("does not retry invalid request 400 — returns 502", () => {
+  const result = toGeminiHttpError(
+    new GeminiServiceError("provider_request_failed", { httpStatus: 400 })
+  );
+  assert.equal(result.status, 502);
+});
+
+test("GET career plan: database errors are not mapped to Gemini errors", () => {
+  const result = toGeminiHttpError(new Error("Student plan not found"));
+  assert.equal(result, null);
+});
+
+test("GET career plan: MongoDB connection errors are not mapped to Gemini errors", () => {
+  const result = toGeminiHttpError(new Error("MongoServerSelectionError: connect ECONNREFUSED"));
+  assert.equal(result, null);
+});
+
 test("maps Gemini 5xx outage to retryable 503 for analyze-gaps", () => {
   const result = toGeminiHttpError(new GeminiServiceError("provider_request_failed", { httpStatus: 503 }));
   assert.equal(result.status, 503);

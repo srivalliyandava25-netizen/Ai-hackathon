@@ -183,7 +183,7 @@ export async function evaluateMicroProof({ microProof, submission, currentScore 
   const prompt = `You are evaluating a student's micro‑proof submission.
 
 Micro‑Proof details:
-${JSON.stringify(microProof, null, 2)}
+${JSON.stringify(microProof)}
 
 Submission:
 ${submission}
