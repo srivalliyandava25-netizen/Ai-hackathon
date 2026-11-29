@@ -20,6 +20,7 @@ function OnboardingPage({ studentId, onSuccess }) {
   const [projectSummary, setProjectSummary] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [fallbackAnalysis, setFallbackAnalysis] = useState(false);
 
   const addSkill = (skill) => {
     const normalized = skill.trim();
@@ -56,6 +57,7 @@ function OnboardingPage({ studentId, onSuccess }) {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Failed to analyze your profile.');
+      setFallbackAnalysis(!!data.fallback);
       onSuccess({ ...data, profile: data.profile || {
         education,
         currentSkills,
@@ -80,7 +82,7 @@ function OnboardingPage({ studentId, onSuccess }) {
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[0.8fr_1.2fr]">
-        <aside className="rounded-2xl border border-slate-800 bg-gradient-to-br, from-indigo-500/10 via-slate-900 to-slate-900 p-6 sm:p-8">
+        <aside className="rounded-2xl border border-slate-800 bg-gradient-to-br from-indigo-500/10 via-slate-900 to-slate-900 p-6 sm:p-8">
           <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-300 ring-1 ring-inset ring-indigo-400/20">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-6 w-6" aria-hidden="true">
               <path d="M4 19V5m0 14h16" />
@@ -109,6 +111,9 @@ function OnboardingPage({ studentId, onSuccess }) {
             <p className="mt-1 text-sm text-slate-400">A few details are all we need to get started.</p>
           </div>
           {error && <div role="alert" className="mb-5 rounded-xl border border-rose-400/20 bg-rose-400/10 px-4 py-3 text-sm text-rose-200">{error}</div>}
+          {fallbackAnalysis && <div className="mb-5 rounded-xl border border-amber-400/20 bg-amber-400/10 px-4 py-3 text-sm text-amber-200">
+            Analysis generated using built-in career rules (AI service temporarily unavailable). Your profile was evaluated with standard skill-matching logic.
+          </div>}
 
           <form onSubmit={handleSubmit} className="space-y-5">
             <div className="grid gap-5 sm:grid-cols-2">

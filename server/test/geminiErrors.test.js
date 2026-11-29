@@ -173,3 +173,121 @@ test("redacts credentials and user data while preserving safe provider diagnosti
     else process.env.GEMINI_API_KEY = previousKey;
   }
 });
+
+import { analyzeSkillGaps, fallbackAnalysis, computeReadinessScore } from "../src/services/geminiService.js";
+
+test("fallback analysis produces valid structure", () => {
+  const result = fallbackAnalysis(
+    "Computer Science student",
+    ["JavaScript", "React"],
+    "Full Stack Developer",
+    10,
+    "Built a portfolio website"
+  );
+  assert.ok(typeof result.readinessScore === "number");
+  assert.ok(result.readinessScore >= 0 && result.readinessScore <= 100);
+  assert.ok(Array.isArray(result.strengths));
+  assert.ok(Array.isArray(result.skillGaps));
+  assert.ok(Array.isArray(result.verificationQuestions));
+  assert.equal(result.fallback, true);
+  assert.ok(result.verificationQuestions.length > 0);
+});
+
+test("fallback analysis identifies skill gaps correctly", () => {
+  const result = fallbackAnalysis(
+    "Student",
+    ["JavaScript"],
+    "Full Stack Developer",
+    10,
+    ""
+  );
+  const gapSkills = result.skillGaps.map(g => g.skill);
+  assert.ok(gapSkills.includes("React"), "Should identify React as a gap");
+  assert.ok(gapSkills.includes("Node.js"), "Should identify Node.js as a gap");
+  assert.ok(!gapSkills.includes("JavaScript"), "Should not list JavaScript as a gap");
+});
+
+test("fallback analysis gives higher score for more matched skills", () => {
+  const highMatch = fallbackAnalysis("Student", ["JavaScript", "React", "Node.js", "HTML", "CSS", "Git", "API Design", "Database"], "Full Stack Developer", 10, "");
+  const lowMatch = fallbackAnalysis("Student", ["Python"], "Full Stack Developer", 10, "");
+  assert.ok(highMatch.readinessScore > lowMatch.readinessScore, "More matched skills should give higher score");
+});
+
+test("fallback analysis uses role-specific skills", () => {
+  const fullStack = fallbackAnalysis("Student", ["Python"], "Full Stack Developer", 10, "");
+  const dataAnalyst = fallbackAnalysis("Student", ["Python"], "Data Analyst", 10, "");
+  assert.ok(fullStack.skillGaps.some(g => g.skill === "JavaScript"), "Full Stack should gap JavaScript");
+  assert.ok(dataAnalyst.skillGaps.some(g => g.skill === "SQL"), "Data Analyst should gap SQL");
+  assert.ok(!dataAnalyst.skillGaps.some(g => g.skill === "JavaScript"), "Data Analyst should not gap JavaScript if not required");
+});
+
+test("computeReadinessScore returns 0 for no matches", () => {
+  assert.equal(computeReadinessScore(["Python"], ["JavaScript", "React"]), 0);
+});
+
+test("computeReadinessScore returns 100 for full match", () => {
+  assert.equal(computeReadinessScore(["JavaScript", "React"], ["JavaScript", "React"]), 100);
+});
+
+test("computeReadinessScore returns 50 for empty required skills", () => {
+  assert.equal(computeReadinessScore(["JavaScript"], []), 50);
+});
+
+test("analyzeSkillGaps deduplicates concurrent requests", async () => {
+  const profile = {
+    studentId: "test-dedup-1",
+    education: "CS student",
+    currentSkills: ["JavaScript"],
+    targetRole: "Full Stack Developer",
+    weeklyHours: 10,
+    projectSummary: "",
+  };
+
+  const promise1 = analyzeSkillGaps(profile);
+  const promise2 = analyzeSkillGaps(profile);
+
+  assert.ok(promise1 === promise2, "Same profile should return same promise (deduplicated)");
+
+  const [result1, result2] = await Promise.all([promise1, promise2]);
+  assert.equal(result1.readinessScore, result2.readinessScore);
+  assert.equal(result1.fallback, true);
+});
+
+test("analyzeSkillGaps caches result for same profile", async () => {
+  const profile = {
+    studentId: "test-cache-1",
+    education: "CS student",
+    currentSkills: ["JavaScript"],
+    targetRole: "Full Stack Developer",
+    weeklyHours: 10,
+    projectSummary: "",
+  };
+
+  await analyzeSkillGaps(profile);
+  const result = await analyzeSkillGaps(profile);
+  assert.equal(result.fallback, true);
+  assert.equal(result.readinessScore, 13); // 1/8 skills matched = 12.5% → 13
+});
+
+test("analyzeSkillGaps returns different result for different profile", async () => {
+  const profile1 = {
+    studentId: "test-diff-1",
+    education: "CS student",
+    currentSkills: ["JavaScript"],
+    targetRole: "Full Stack Developer",
+    weeklyHours: 10,
+    projectSummary: "",
+  };
+  const profile2 = {
+    studentId: "test-diff-2",
+    education: "CS student",
+    currentSkills: ["Python"],
+    targetRole: "Data Analyst",
+    weeklyHours: 10,
+    projectSummary: "",
+  };
+
+  const result1 = await analyzeSkillGaps(profile1);
+  const result2 = await analyzeSkillGaps(profile2);
+  assert.notEqual(result1.readinessScore, result2.readinessScore);
+});

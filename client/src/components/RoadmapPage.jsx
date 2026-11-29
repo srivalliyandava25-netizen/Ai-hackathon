@@ -124,7 +124,7 @@ function RoadmapPage({ studentId, planData, onProofEvaluated, onGoToTracker }) {
 
         <aside className="lg:col-span-5">
           <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900">
-            <div className="border-b border-slate-800 bg-gradient-to-r. from-indigo-500/10 to-transparent p-5 sm:p-6">
+            <div className="border-b border-slate-800 bg-gradient-to-r from-indigo-500/10 to-transparent p-5 sm:p-6">
               <p className="text-xs font-semibold uppercase tracking-[0.14em] text-indigo-300">Micro-proof challenge</p>
               <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                 <h2 className="text-xl font-semibold tracking-tight text-white">{microProof.title || 'Show what you can do'}</h2>

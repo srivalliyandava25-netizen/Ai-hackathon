@@ -22,7 +22,81 @@ function getGenAI() {
   return genAI;
 }
 
-// JSON Schemas for the three service functions
+// In-memory request deduplication and result cache
+const inflightRequests = new Map();
+const resultCache = new Map();
+
+function cacheKey(studentId, profile) {
+  return `${studentId}:${JSON.stringify(profile)}`;
+}
+
+function getCachedResult(key) {
+  return resultCache.get(key);
+}
+
+function setCachedResult(key, result) {
+  resultCache.set(key, result);
+}
+
+// Role -> required skills mapping for deterministic fallback analysis
+const ROLE_SKILLS = {
+  "Full Stack Developer": [
+    "JavaScript", "React", "Node.js", "HTML", "CSS", "Git", "API Design", "Database"
+  ],
+  "AI/ML Engineer": [
+    "Python", "Machine Learning", "TensorFlow", "PyTorch", "Data Preprocessing", "Statistics", "SQL"
+  ],
+  "Backend Engineer": [
+    "Node.js", "Python", "SQL", "API Design", "Server Architecture", "Git", "Authentication"
+  ],
+  "Frontend Engineer": [
+    "JavaScript", "React", "HTML", "CSS", "UI/UX", "Git", "Responsive Design"
+  ],
+  "Data Analyst": [
+    "SQL", "Python", "Data Visualization", "Statistics", "Excel", "Tableau", "Power BI"
+  ],
+};
+
+export function computeReadinessScore(currentSkills, requiredSkills) {
+  if (requiredSkills.length === 0) return 50;
+  const matched = currentSkills.filter(s =>
+    requiredSkills.some(r => r.toLowerCase() === s.toLowerCase())
+  ).length;
+  return Math.round((matched / requiredSkills.length) * 100);
+}
+
+export function fallbackAnalysis(education, currentSkills, targetRole, weeklyHours, projectSummary) {
+  const requiredSkills = ROLE_SKILLS[targetRole] || ROLE_SKILLS["Full Stack Developer"];
+  const matchedSkills = currentSkills.filter(s =>
+    requiredSkills.some(r => r.toLowerCase() === s.toLowerCase())
+  );
+  const skillGaps = requiredSkills.filter(r =>
+    !currentSkills.some(s => s.toLowerCase() === r.toLowerCase())
+  ).map((skill, index) => ({
+    skill,
+    severity: index < 2 ? "high" : index < 4 ? "medium" : "low",
+    reason: `Required for ${targetRole} but not listed in current skills.`,
+  }));
+  const score = computeReadinessScore(currentSkills, requiredSkills);
+  const strengths = matchedSkills.length > 0
+    ? matchedSkills
+    : ["Basic programming understanding"];
+  const verificationQuestions = [
+    `Describe a project where you used ${currentSkills[0] || "your primary skill"}.`,
+    `How do you approach learning a new technology for ${targetRole}?`,
+    `What experience do you have with ${skillGaps[0]?.skill || "the target role's required skills"}?`,
+  ];
+
+  return {
+    readinessScore: score,
+    strengths,
+    skillGaps,
+    verificationQuestions,
+    fallback: true,
+  };
+}
+
+// JSON Schemas for the service functions
 const analyzeSkillGapsSchema = {
   type: "object",
   properties: {
@@ -141,17 +215,47 @@ async function generateJson(prompt, jsonSchema, sensitiveValues) {
 
 /**
  * Analyze skill gaps based on the user's profile.
- * @param {Object} profile - { education, currentSkills, targetRole, weeklyHours, projectSummary }
+ * Supports request deduplication, result caching, and deterministic fallback.
+ * @param {Object} profile - { studentId, education, currentSkills, targetRole, weeklyHours, projectSummary }
  * @returns {Promise<Object>} Parsed JSON matching analyzeSkillGapsSchema
  */
-export async function analyzeSkillGaps(profile) {
-  const prompt = `You are an AI career advisor. Analyze the following user profile and compare it against the target role. Provide a readiness score (0‑100), a list of strengths, identified skill gaps with severity (low, medium, high) and a short reason, plus verification questions to test understanding.
+export function analyzeSkillGaps(profile) {
+  const { studentId, education, currentSkills, targetRole, weeklyHours, projectSummary } = profile;
+  const key = cacheKey(studentId, profile);
 
-Profile:
-${JSON.stringify(profile, null, 2)}
+  // Return cached result if profile unchanged
+  const cached = getCachedResult(key);
+  if (cached) return cached;
 
-Respond ONLY with JSON matching the provided schema.`;
-  return await generateJson(prompt, analyzeSkillGapsSchema, Object.values(profile));
+  // Deduplicate in-flight requests
+  if (inflightRequests.has(key)) {
+    return inflightRequests.get(key);
+  }
+
+  const promise = (async () => {
+    try {
+      const optimizedPrompt = `Analyze this profile for target role "${targetRole}":
+Education: ${education}
+Skills: ${currentSkills.join(", ")}
+Weekly hours: ${weeklyHours}
+Project: ${projectSummary}
+
+Provide readiness score (0-100), strengths, skill gaps with severity and reason, plus verification questions. Respond ONLY with JSON.`;
+      const result = await generateJson(optimizedPrompt, analyzeSkillGapsSchema, Object.values(profile));
+      setCachedResult(key, result);
+      return result;
+    } catch (error) {
+      // Fall back to deterministic rule-based analysis when Gemini fails
+      const fallback = fallbackAnalysis(education, currentSkills, targetRole, weeklyHours, projectSummary);
+      setCachedResult(key, fallback);
+      return fallback;
+    } finally {
+      inflightRequests.delete(key);
+    }
+  })();
+
+  inflightRequests.set(key, promise);
+  return promise;
 }
 
 /**
@@ -162,13 +266,10 @@ Respond ONLY with JSON matching the provided schema.`;
  * @returns {Promise<Object>} Parsed JSON matching roadmapSchema
  */
 export async function generateRoadmapAndProof(profile, skillGaps, timelineWeeks) {
-  const prompt = `Create a detailed week‑by‑week learning roadmap for the next ${timelineWeeks} weeks based on the user's weeklyHours (${profile.weeklyHours}) and the provided skill gaps. Prioritize high‑severity gaps first. Also design ONE hands‑on micro‑proof challenge that targets a gap and ONE portfolio project recommendation that aligns with the target role.
+  const prompt = `Create a week‑by‑week roadmap for ${timelineWeeks} weeks based on weekly hours ${profile.weeklyHours} and skill gaps. Prioritize high‑severity gaps. Include ONE micro‑proof challenge and ONE portfolio project.
 
-Profile:
-${JSON.stringify(profile, null, 2)}
-
-Skill Gaps:
-${JSON.stringify(skillGaps, null, 2)}
+Profile: ${JSON.stringify(profile)}
+Skill Gaps: ${JSON.stringify(skillGaps)}
 
 Respond ONLY with JSON matching the schema.`;
   return await generateJson(prompt, roadmapSchema, [profile, skillGaps, timelineWeeks].flat(Infinity));
@@ -180,18 +281,12 @@ Respond ONLY with JSON matching the schema.`;
  * @returns {Promise<Object>} Parsed JSON matching evaluateMicroProofSchema
  */
 export async function evaluateMicroProof({ microProof, submission, currentScore }) {
-  const prompt = `You are evaluating a student's micro‑proof submission.
+  const prompt = `Evaluate this micro‑proof submission.
 
-Micro‑Proof details:
-${JSON.stringify(microProof)}
-
-Submission:
-${submission}
-
+Micro‑Proof: ${JSON.stringify(microProof)}
+Submission: ${submission}
 Current readiness score: ${currentScore}
 
-Assess the submission against the acceptance criteria, assign a status (passed or needs_revision), calculate a score gain (0‑10), provide feedback, list any missing details, and suggest the next step.
-
-Respond ONLY with JSON matching the schema.`;
+Assess against acceptance criteria, assign status (passed/needs_revision), score gain (0-10), feedback, missing details, next step. Respond ONLY with JSON.`;
   return await generateJson(prompt, evaluateMicroProofSchema, [microProof, submission, currentScore].flat(Infinity));
 }

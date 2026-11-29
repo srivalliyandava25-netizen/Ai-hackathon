@@ -60,6 +60,12 @@ function AssessGapsPage({ studentId, planData, onPlanGenerated }) {
         </p>
       </header>
 
+      {planData.fallback && (
+        <div className="mb-4 rounded-xl border border-amber-400/20 bg-amber-400/10 px-4 py-3 text-sm text-amber-200">
+          Analysis generated using built-in career rules (AI service temporarily unavailable). Your profile was evaluated with standard skill-matching logic.
+        </div>
+      )}
+
       <section className="grid gap-6 lg:grid-cols-[1.05fr_0.95fr]">
         <div className="rounded-2xl border border-slate-800 bg-slate-900 p-6 sm:p-8">
           <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-start">
