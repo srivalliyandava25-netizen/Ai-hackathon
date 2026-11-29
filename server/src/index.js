@@ -8,7 +8,12 @@ import careerRoutes from './routes/careerRoutes.js';
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
 
-app.use(cors({ origin: 'http://localhost:5173', credentials: true }));
+const allowedOrigins = [
+  'http://localhost:5173',
+  'https://ai-hackathon-1-nnyo.onrender.com',
+];
+
+app.use(cors({ origin: allowedOrigins, credentials: true }));
 app.use(express.json());
 
 app.get('/api/health', (req, res) => {
