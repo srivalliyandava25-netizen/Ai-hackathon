@@ -66,25 +66,32 @@ export function computeReadinessScore(currentSkills, requiredSkills) {
 }
 
 export function fallbackAnalysis(education, currentSkills, targetRole, weeklyHours, projectSummary) {
-  const requiredSkills = ROLE_SKILLS[targetRole] || ROLE_SKILLS["Full Stack Developer"];
-  const matchedSkills = currentSkills.filter(s =>
+  // Validate inputs safely - never crash on malformed profile data
+  const safeEducation = typeof education === "string" ? education : "";
+  const safeCurrentSkills = Array.isArray(currentSkills) ? currentSkills : [];
+  const safeTargetRole = typeof targetRole === "string" ? targetRole : "Full Stack Developer";
+  const safeWeeklyHours = typeof weeklyHours === "number" && weeklyHours > 0 ? weeklyHours : 10;
+  const safeProjectSummary = typeof projectSummary === "string" ? projectSummary : "";
+
+  const requiredSkills = ROLE_SKILLS[safeTargetRole] || ROLE_SKILLS["Full Stack Developer"];
+  const matchedSkills = safeCurrentSkills.filter(s =>
     requiredSkills.some(r => r.toLowerCase() === s.toLowerCase())
   );
   const skillGaps = requiredSkills.filter(r =>
-    !currentSkills.some(s => s.toLowerCase() === r.toLowerCase())
+    !safeCurrentSkills.some(s => s.toLowerCase() === r.toLowerCase())
   ).map((skill, index) => ({
     skill,
     severity: index < 2 ? "high" : index < 4 ? "medium" : "low",
-    reason: `Required for ${targetRole} but not listed in current skills.`,
+    reason: `Required for ${safeTargetRole} but not listed in current skills.`,
   }));
-  const score = computeReadinessScore(currentSkills, requiredSkills);
+  const score = computeReadinessScore(safeCurrentSkills, requiredSkills);
   const strengths = matchedSkills.length > 0
     ? matchedSkills
     : ["Basic programming understanding"];
   const verificationQuestions = [
-    `Describe a project where you used ${currentSkills[0] || "your primary skill"}.`,
-    `How do you approach learning a new technology for ${targetRole}?`,
-    `What experience do you have with ${skillGaps[0]?.skill || "the target role's required skills"}?`,
+    { question: `Describe a project where you used ${safeCurrentSkills[0] || "your primary skill"}.`, expectedConcept: safeCurrentSkills[0] || "primary skill" },
+    { question: `How do you approach learning a new technology for ${safeTargetRole}?`, expectedConcept: "Learning strategy and self-directed study" },
+    { question: `What experience do you have with ${skillGaps[0]?.skill || "the target role's required skills"}?`, expectedConcept: skillGaps[0]?.skill || "Practical experience with required skills" },
   ];
 
   return {
@@ -220,8 +227,15 @@ async function generateJson(prompt, jsonSchema, sensitiveValues) {
  * @returns {Promise<Object>} Parsed JSON matching analyzeSkillGapsSchema
  */
 export function analyzeSkillGaps(profile) {
-  const { studentId, education, currentSkills, targetRole, weeklyHours, projectSummary } = profile;
-  const key = cacheKey(studentId, profile);
+  // Validate inputs safely - never crash on malformed profile data
+  const studentId = typeof profile?.studentId === "string" ? profile.studentId : "unknown";
+  const education = typeof profile?.education === "string" ? profile.education : "";
+  const currentSkills = Array.isArray(profile?.currentSkills) ? profile.currentSkills : [];
+  const targetRole = typeof profile?.targetRole === "string" ? profile.targetRole : "Full Stack Developer";
+  const weeklyHours = typeof profile?.weeklyHours === "number" && profile.weeklyHours > 0 ? profile.weeklyHours : 10;
+  const projectSummary = typeof profile?.projectSummary === "string" ? profile.projectSummary : "";
+
+  const key = cacheKey(studentId, { education, currentSkills, targetRole, weeklyHours, projectSummary });
 
   // Return cached result if profile unchanged
   const cached = getCachedResult(key);
@@ -241,12 +255,37 @@ Weekly hours: ${weeklyHours}
 Project: ${projectSummary}
 
 Provide readiness score (0-100), strengths, skill gaps with severity and reason, plus verification questions. Respond ONLY with JSON.`;
-      const result = await generateJson(optimizedPrompt, analyzeSkillGapsSchema, Object.values(profile));
+      const result = await generateJson(optimizedPrompt, analyzeSkillGapsSchema, Object.values({ education, currentSkills, targetRole, weeklyHours, projectSummary }));
       setCachedResult(key, result);
       return result;
     } catch (error) {
+      // Treat 429 RESOURCE_EXHAUSTED as non-retryable - go straight to fallback
+      const providerStatus = error?.providerStatus;
+      if (providerStatus === 429) {
+        console.error("Gemini daily quota exhausted; using rule-based fallback analysis");
+      } else {
+        console.error("Gemini request failed; using rule-based fallback analysis:", error?.message || String(error));
+      }
+
       // Fall back to deterministic rule-based analysis when Gemini fails
-      const fallback = fallbackAnalysis(education, currentSkills, targetRole, weeklyHours, projectSummary);
+      let fallback;
+      try {
+        fallback = fallbackAnalysis(education, currentSkills, targetRole, weeklyHours, projectSummary);
+      } catch (fallbackError) {
+        // Last-resort minimal fallback if even the rule-based analysis fails
+        fallback = {
+          readinessScore: 50,
+          strengths: currentSkills.length > 0 ? currentSkills : ["Basic programming understanding"],
+          skillGaps: [],
+          verificationQuestions: [
+            "Describe a project where you used your primary skill.",
+            "How do you approach learning a new technology?",
+            "What experience do you have with the target role's required skills?",
+          ],
+          fallback: true,
+        };
+      }
+
       setCachedResult(key, fallback);
       return fallback;
     } finally {
@@ -260,33 +299,141 @@ Provide readiness score (0-100), strengths, skill gaps with severity and reason,
 
 /**
  * Generate a weekly roadmap, a micro‑proof challenge, and a recommended project.
+ * Falls back to deterministic rule-based generation if Gemini is unavailable.
  * @param {Object} profile - same shape as above
  * @param {Array} skillGaps - array from analyzeSkillGaps output
  * @param {number} timelineWeeks - total number of weeks for the plan
  * @returns {Promise<Object>} Parsed JSON matching roadmapSchema
  */
 export async function generateRoadmapAndProof(profile, skillGaps, timelineWeeks) {
-  const prompt = `Create a week‑by‑week roadmap for ${timelineWeeks} weeks based on weekly hours ${profile.weeklyHours} and skill gaps. Prioritize high‑severity gaps. Include ONE micro‑proof challenge and ONE portfolio project.
+  try {
+    const prompt = `Create a week‑by‑week roadmap for ${timelineWeeks} weeks based on weekly hours ${profile.weeklyHours} and skill gaps. Prioritize high‑severity gaps. Include ONE micro‑proof challenge and ONE portfolio project.
 
 Profile: ${JSON.stringify(profile)}
 Skill Gaps: ${JSON.stringify(skillGaps)}
 
 Respond ONLY with JSON matching the schema.`;
-  return await generateJson(prompt, roadmapSchema, [profile, skillGaps, timelineWeeks].flat(Infinity));
+    return await generateJson(prompt, roadmapSchema, [profile, skillGaps, timelineWeeks].flat(Infinity));
+  } catch (error) {
+    const providerStatus = error?.providerStatus;
+    if (providerStatus === 429) {
+      console.error("Gemini daily quota exhausted; using rule-based fallback roadmap");
+    } else {
+      console.error("Gemini roadmap generation failed; using rule-based fallback:", error?.message || String(error));
+    }
+    return fallbackRoadmap(profile, skillGaps, timelineWeeks);
+  }
 }
 
 /**
  * Evaluate a micro‑proof submission.
+ * Falls back to deterministic rule-based evaluation if Gemini is unavailable.
  * @param {Object} param0 - contains microProof, submission text, and currentScore.
  * @returns {Promise<Object>} Parsed JSON matching evaluateMicroProofSchema
  */
 export async function evaluateMicroProof({ microProof, submission, currentScore }) {
-  const prompt = `Evaluate this micro‑proof submission.
+  try {
+    const prompt = `Evaluate this micro‑proof submission.
 
 Micro‑Proof: ${JSON.stringify(microProof)}
 Submission: ${submission}
 Current readiness score: ${currentScore}
 
 Assess against acceptance criteria, assign status (passed/needs_revision), score gain (0-10), feedback, missing details, next step. Respond ONLY with JSON.`;
-  return await generateJson(prompt, evaluateMicroProofSchema, [microProof, submission, currentScore].flat(Infinity));
+    return await generateJson(prompt, evaluateMicroProofSchema, [microProof, submission, currentScore].flat(Infinity));
+  } catch (error) {
+    const providerStatus = error?.providerStatus;
+    if (providerStatus === 429) {
+      console.error("Gemini daily quota exhausted; using rule-based fallback evaluation");
+    } else {
+      console.error("Gemini proof evaluation failed; using rule-based fallback:", error?.message || String(error));
+    }
+    return fallbackEvaluateMicroProof({ microProof, submission, currentScore });
+  }
+}
+
+function fallbackRoadmap(profile, skillGaps, timelineWeeks) {
+  const safeTimeline = typeof timelineWeeks === "number" && timelineWeeks > 0 ? timelineWeeks : 8;
+  const safeWeeklyHours = typeof profile?.weeklyHours === "number" && profile.weeklyHours > 0 ? profile.weeklyHours : 10;
+  const safeSkillGaps = Array.isArray(skillGaps) ? skillGaps : [];
+  const safeTargetRole = typeof profile?.targetRole === "string" ? profile.targetRole : "Full Stack Developer";
+  const safeCurrentSkills = Array.isArray(profile?.currentSkills) ? profile.currentSkills : [];
+
+  const weeksPerGap = Math.ceil(safeTimeline / Math.max(safeSkillGaps.length, 1));
+  const roadmap = [];
+  let currentWeek = 1;
+
+  safeSkillGaps.forEach((gap, index) => {
+    const weekRange = `Week ${currentWeek}-${Math.min(currentWeek + weeksPerGap - 1, safeTimeline)}`;
+    const tasks = [
+      `Study fundamentals of ${gap.skill}`,
+      `Complete a hands-on exercise for ${gap.skill}`,
+      `Build a small project demonstrating ${gap.skill}`,
+    ];
+    roadmap.push({
+      weekRange,
+      focus: `Address ${gap.skill} gap (${gap.severity} severity)`,
+      tasks: tasks.slice(0, Math.min(3, safeWeeklyHours / 2 || 2)),
+    });
+    currentWeek += weeksPerGap;
+    if (currentWeek > safeTimeline) return;
+  });
+
+  // Fill remaining weeks with review and practice
+  while (currentWeek <= safeTimeline) {
+    roadmap.push({
+      weekRange: `Week ${currentWeek}`,
+      focus: "Review and practice",
+      tasks: ["Review previous week's material", "Complete practice exercises"],
+    });
+    currentWeek++;
+  }
+
+  const microProof = {
+    title: `Build a ${safeTargetRole} project`,
+    gapTargeted: safeSkillGaps[0]?.skill || "primary skill gap",
+    prompt: `Create a small project that demonstrates your ability to work with ${safeSkillGaps[0]?.skill || "the target skills"}. Include documentation and a working example.`,
+    acceptanceCriteria: [
+      "Project builds and runs without errors",
+      "Code is well-organized and documented",
+      "Project demonstrates the target skill",
+    ],
+  };
+
+  const recommendedProject = {
+    title: `${safeTargetRole} Portfolio Project`,
+    difficulty: "intermediate",
+    techStack: safeCurrentSkills.slice(0, 3) || ["JavaScript", "React"],
+    whyItFits: `Applies ${safeTargetRole} skills in a practical, portfolio-ready project.`,
+  };
+
+  return { roadmap, microProof, recommendedProject, fallback: true };
+}
+
+function fallbackEvaluateMicroProof({ microProof, submission, currentScore }) {
+  const safeCurrentScore = typeof currentScore === "number" ? currentScore : 0;
+  const safeSubmission = typeof submission === "string" ? submission : "";
+  const safeMicroProof = microProof && typeof microProof === "object" ? microProof : {};
+  const acceptanceCriteria = Array.isArray(safeMicroProof.acceptanceCriteria) ? safeMicroProof.acceptanceCriteria : [];
+
+  // Simple heuristic: longer, more detailed submissions are more likely to pass
+  const wordCount = safeSubmission.trim().split(/\s+/).filter(Boolean).length;
+  const criteriaMet = acceptanceCriteria.length > 0 ? Math.min(wordCount / 10, acceptanceCriteria.length) : 1;
+  const passed = wordCount >= 50 && criteriaMet >= acceptanceCriteria.length * 0.7;
+  const scoreGain = passed ? Math.min(10, Math.ceil(wordCount / 20)) : 0;
+
+  return {
+    status: passed ? "passed" : "needs_revision",
+    scoreGain,
+    feedback: passed
+      ? "Your submission demonstrates the required skills. Well done!"
+      : "Your submission needs more detail. Make sure you address all acceptance criteria and provide a clear explanation of your approach.",
+    missingDetails: passed
+      ? []
+      : acceptanceCriteria.slice(Math.floor(criteriaMet)).map(c => `Evidence for: ${c}`),
+    nextStep: passed
+      ? "Move on to the next roadmap task."
+      : "Revise your submission to address the missing details and resubmit.",
+    fallback: true,
+  };
 }
